@@ -1,0 +1,144 @@
+import random
+import numpy as np
+
+# ==========================================
+# 1) GWO Initialization & Objective Function
+# ==========================================
+
+# Example Inputs: 5 Zones with (Distance from Hub, Priority)
+# Priority acts as a weight: higher priority zones are preferred earlier or weighted more.
+locations = {
+    'Zone A': {'distance': 12, 'priority': 5},
+    'Zone B': {'distance': 8, 'priority': 4},
+    'Zone C': {'distance': 5, 'priority': 3},
+    'Zone D': {'distance': 10, 'priority': 5},
+    'Zone E': {'distance': 3, 'priority': 2}
+}
+
+zone_names = list(locations.keys())
+dim = len(zone_names) # Number of dimensions (variables to optimize)
+
+def objective_function(route_indices):
+    """
+    Fitness function to minimize: Total Distance adjusted by Priority weights.
+    Lower score is better.
+    """
+    total_cost = 0
+    # Ensure indices represent a valid unique permutation of routes
+    visited = set()
+    for i, idx in enumerate(route_indices):
+        zone = zone_names[idx]
+        dist = locations[zone]['distance']
+        priority = locations[zone]['priority']
+        
+        # Cost penalizes distance, but rewards high priority (priority 5 reduces cost weight)
+        cost = dist * (6 - priority) 
+        total_cost += cost
+        
+        # Penalty for duplicate visits in a single route sequence
+        if idx in visited:
+            total_cost += 50 
+        visited.add(idx)
+        
+    return total_cost
+
+# ==========================================
+# 2) Grey Wolf Optimizer (GWO) Algorithm
+# ==========================================
+
+def grey_wolf_optimizer(obj_func, dim, search_agents_no=30, max_iter=100):
+    # Initialize Alpha, Beta, and Delta positions & scores
+    alpha_pos = np.zeros(dim)
+    alpha_score = float("inf")
+    
+    beta_pos = np.zeros(dim)
+    beta_score = float("inf")
+    
+    delta_pos = np.zeros(dim)
+    delta_score = float("inf")
+    
+    # Initialize the positions of search agents randomly (continuous relaxation for permutation)
+    # Positions represent continuous weights which we sort to get route indices
+    positions = np.random.uniform(0, dim, (search_agents_no, dim))
+    
+    for l in range(max_iter):
+        for i in range(search_agents_no):
+            # Bound check
+            positions[i] = np.clip(positions[i], 0, dim - 1)
+            
+            # Convert continuous position values to discrete route permutation indices
+            current_indices = np.argsort(positions[i])
+            
+            # Calculate objective function for each search agent
+            fitness = obj_func(current_indices)
+            
+            # Update Alpha, Beta, and Delta
+            if fitness < alpha_score:
+                alpha_score = fitness
+                alpha_pos = positions[i].copy()
+            elif fitness > alpha_score and fitness < beta_score:
+                beta_score = fitness
+                beta_pos = positions[i].copy()
+            elif fitness > alpha_score and fitness > beta_score and fitness < delta_score:
+                delta_score = fitness
+                delta_pos = positions[i].copy()
+                
+        # Decrease a linearly from 2 to 0 over the course of iterations
+        a = 2 - l * (2 / max_iter)
+        
+        # Update the position of search agents
+        for i in range(search_agents_no):
+            for j in range(dim):
+                r1, r2 = random.random(), random.random()
+                
+                A1 = 2 * a * r1 - a
+                C1 = 2 * r2
+                D_alpha = abs(C1 * alpha_pos[j] - positions[i, j])
+                X1 = alpha_pos[j] - A1 * D_alpha
+                
+                r1, r2 = random.random(), random.random()
+                A2 = 2 * a * r1 - a
+                C2 = 2 * r2
+                D_beta = abs(C2 * beta_pos[j] - positions[i, j])
+                X2 = beta_pos[j] - A2 * D_beta
+                
+                r1, r2 = random.random(), random.random()
+                A3 = 2 * a * r1 - a
+                C3 = 2 * r2
+                D_delta = abs(C3 * delta_pos[j] - positions[i, j])
+                X3 = delta_pos[j] - A3 * D_delta
+                
+                positions[i, j] = (X1 + X2 + X3) / 3
+                
+    best_route_indices = np.argsort(alpha_pos)
+    return best_route_indices, alpha_score
+
+# ==========================================
+# 3) Run and Print Output
+# ==========================================
+best_indices, best_cost = grey_wolf_optimizer(objective_function, dim, search_agents_no=25, max_iter=100)
+
+print("=== GWO Route Optimization Output ===")
+print(f"Optimal Fitness Score: {best_cost:.2f}\n")
+print("Recommended Delivery Sequence:")
+for step, idx in enumerate(best_indices):
+    z_name = zone_names[idx]
+    print(f" {step + 1}. {z_name} (Distance: {locations[z_name]['distance']} km, Priority: {locations[z_name]['priority']})")
+
+
+
+
+
+
+
+OUTPUT:
+=== GWO Route Optimization Output ===
+Optimal Fitness Score: 65.00
+
+Recommended Delivery Sequence:
+ 1. Zone A (Distance: 12 km, Priority: 5)
+ 2. Zone E (Distance: 3 km, Priority: 2)
+ 3. Zone B (Distance: 8 km, Priority: 4)
+ 4. Zone C (Distance: 5 km, Priority: 3)
+ 5. Zone D (Distance: 10 km, Priority: 5)
+
