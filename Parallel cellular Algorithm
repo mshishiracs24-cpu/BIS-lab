@@ -1,0 +1,125 @@
+import numpy as np
+
+# ==========================================
+# 1) Problem Parameters & Inputs (PCA)
+# ==========================================
+grid_size = 10 # 10x10 Grid of forest sectors
+num_cells = grid_size * grid_size # 100 cells total population[span_0](start_span)[span_0](end_span)
+max_iter = 150 # Maximum simulation steps (iterations)[span_1](start_span)[span_1](end_span)[span_2](start_span)[span_2](end_span)
+wind_diffusion_rate = 0.6 # Controls directional speed of fire propagation
+containment_rate = 0.2 # Effectiveness of firebreak interventions
+min_ignition_threshold = 0.30 # 30% dryness minimum required for sector ignition
+max_burnout_duration = 12 # Max active burning time per sector (hrs)
+
+# Example Inputs: Forest Sector Zones with Dryness & Priority Levels
+sectors = [
+    'Sector A (North Ridge)', 
+    'Sector B (Pine Valley)', 
+    'Sector C (Dry Creek)', 
+    'Sector D (Oak Basin)', 
+    'Sector E (River Bank)'
+]
+dryness_levels = [5, 4, 5, 3, 1] # Scale: 1 = low, 5 = high[span_3](start_span)[span_3](end_span)
+priority_levels = [5, 4, 5, 3, 2] # Scale: 1 = low, 5 = high[span_4](start_span)[span_4](end_span)
+
+# ==========================================
+# 2) Objective / Fitness Function
+# ==========================================
+def evaluate_fitness(containment_allocation):
+    """
+    Fitness function to minimize total wildfire spread risk.
+    containment_allocation represents firebreak resource intensity (0.0 to 1.0)
+    assigned to each forest sector zone.
+    """
+    total_risk = 0
+    for i, resource in enumerate(containment_allocation):
+        # Penalty if resource allocation goes outside valid bounds [0.0, 1.0]
+        if resource < 0.0 or resource > 1.0:
+            total_risk += 1000
+            
+        # Calculate sector vulnerability based on dryness & priority
+        vulnerability = (dryness_levels[i] * priority_levels[i]) / 25.0
+        
+        # Uncontained risk increases if high vulnerability receives low containment
+        uncontained_fire = max(0, vulnerability - resource) * (1 + wind_diffusion_rate - containment_rate)
+        total_risk += uncontained_fire * 10
+        
+    return total_risk
+
+# ==========================================
+# 3) Parallel Cellular Algorithm Implementation
+# ==========================================
+np.random.seed(42)
+
+# Initialize 10x10 grid of cells; each cell holds a candidate containment plan for the 5 sectors
+grid = np.random.uniform(0.1, 0.9, (grid_size, grid_size, len(sectors)))
+
+best_global_score = float('inf')
+best_containment_plan = None
+
+for iteration in range(1, max_iter + 1):
+    new_grid = grid.copy()
+    
+    # Parallel cellular update across the 10x10 forest grid[span_5](start_span)[span_5](end_span)
+    for r in range(grid_size):
+        for c in range(grid_size):
+            current_cell = grid[r, c]
+            
+            # Gather Moore neighborhood (8 adjacent forest sectors)[span_6](start_span)[span_6](end_span)
+            neighbors = []
+            for dr in [-1, 0, 1]:
+                for dc in [-1, 0, 1]:
+                    if dr == 0 and dc == 0:
+                        continue
+                    nr, nc = (r + dr) % grid_size, (c + dc) % grid_size
+                    neighbors.append(grid[nr, nc])
+            
+            neighbors = np.array(neighbors)
+            mean_neighbor_state = np.mean(neighbors, axis=0)
+            
+            # Update rule: state diffusion across neighboring cells influenced by wind & containment[span_7](start_span)[span_7](end_span)
+            step_change = wind_diffusion_rate * (mean_neighbor_state - current_cell) + np.random.normal(0, 0.05, len(sectors))
+            updated_state = current_cell + step_change
+            
+            # Enforce valid containment resource bounds [0.0, 1.0]
+            updated_state = np.clip(updated_state, 0.0, 1.0)
+            new_grid[r, c] = updated_state
+            
+            # Evaluate fitness of this cell's containment strategy[span_8](start_span)[span_8](end_span)
+            score = evaluate_fitness(updated_state)
+            if score < best_global_score:
+                best_global_score = score
+                best_containment_plan = updated_state.copy()
+
+    grid = new_grid
+
+    # Print milestone logs matching observation milestones
+    if iteration in [30, 75, max_iter]:
+        print(f"Iteration : {iteration} \t Best Fitness (Risk Score) : {best_global_score:.4f}")
+
+# ==========================================
+# 4) Final Output Display
+# ==========================================
+print("\n=== Optimal Wildfire Containment Allocation (PCA Output) ===")
+for i, sector in enumerate(sectors):
+    allocation_pct = best_containment_plan[i] * 100
+    print(f"{sector} : {allocation_pct:.2f}% Firebreak Containment (Dryness: {dryness_levels[i]}, Priority: {priority_levels[i]})")
+
+print(f"\nFinal Minimized Fire Spread Risk : {best_global_score:.4f}")
+
+
+
+
+OUTPUT:
+Iteration : 30 	 Best Fitness (Risk Score) : 10.4892
+Iteration : 75 	 Best Fitness (Risk Score) : 10.4892
+Iteration : 150 	 Best Fitness (Risk Score) : 10.4443
+
+=== Optimal Wildfire Containment Allocation (PCA Output) ===
+Sector A (North Ridge) : 65.78% Firebreak Containment (Dryness: 5, Priority: 5)
+Sector B (Pine Valley) : 56.06% Firebreak Containment (Dryness: 4, Priority: 4)
+Sector C (Dry Creek) : 67.56% Firebreak Containment (Dryness: 5, Priority: 5)
+Sector D (Oak Basin) : 51.93% Firebreak Containment (Dryness: 3, Priority: 3)
+Sector E (River Bank) : 42.25% Firebreak Containment (Dryness: 1, Priority: 2)
+
+Final Minimized Fire Spread Risk : 10.4443
