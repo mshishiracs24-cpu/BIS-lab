@@ -1,0 +1,226 @@
+import numpy as np
+import random
+import math
+
+# ==========================================
+# 1. DEFINE THE PROBLEM & DATASET
+# ==========================================
+zones = [
+    {"name": "Zone A (Hospital Complex)", "demand": 450, "priority": 5},
+    {"name": "Zone B (Industrial Park)", "demand": 600, "priority": 4},
+    {"name": "Zone C (Residential North)", "demand": 320, "priority": 3},
+    {"name": "Zone D (Commercial Hub)", "demand": 380, "priority": 3},
+    {"name": "Zone E (EV Charging Station)", "demand": 250, "priority": 2},
+]
+
+# Environmental & Cost Constants
+SOLAR_GEN = 850.0 # Available Solar kW
+WIND_GEN = 650.0 # Available Wind kW
+RENEWABLE_COST = 0.08 # $ per kWh
+GRID_COST = 0.25 # $ per kWh (More expensive backup)
+PENALTY_WEIGHT = 150.0 # Penalty for failing high-priority renewable targets
+
+# ==========================================
+# 2. INITIALIZE PARAMETERS
+# ==========================================
+POP_SIZE = 50
+NUM_GENES = 3
+HEAD_LENGTH = 7
+TAIL_LENGTH = HEAD_LENGTH * (2 - 1) + 1 # Max arity = 2 -> Tail = 8
+GENE_LENGTH = HEAD_LENGTH + TAIL_LENGTH # Total = 15 per gene
+CHROMOSOME_LENGTH = NUM_GENES * GENE_LENGTH
+
+CROSSOVER_RATE = 0.8
+MUTATION_RATE = 0.05
+MAX_GENERATIONS = 200
+
+FUNCTIONS = ['+', '-', '*', '/', 'sin', 'exp']
+TERMINALS = ['S', 'W', 'D', 'P'] # Solar, Wind, Demand, Priority
+
+random.seed(42)
+np.random.seed(42)
+
+# ==========================================
+# 3. INITIALIZE POPULATION
+# ==========================================
+def create_gene():
+    head = [random.choice(FUNCTIONS + TERMINALS) for _ in range(HEAD_LENGTH)]
+    tail = [random.choice(TERMINALS) for _ in range(TAIL_LENGTH)]
+    return head + tail
+
+def create_chromosome():
+    return [create_gene() for _ in range(NUM_GENES)]
+
+population = [create_chromosome() for _ in range(POP_SIZE)]
+
+# ==========================================
+# 4. GENE EXPRESSION (Karva Notation -> Functional Value)
+# ==========================================
+def safe_eval(func, a, b=0):
+    try:
+        if func == '+': return a + b
+        elif func == '-': return a - b
+        elif func == '*': return a * b
+        elif func == '/': return a / b if abs(b) > 1e-5 else a
+        elif func == 'sin': return math.sin(a)
+        elif func == 'exp': return math.exp(min(a, 10)) # Prevent overflow
+    except:
+        return 1.0
+
+def express_gene(gene, env_vars):
+    """Translates a linear gene into an Expression Tree (ET) and evaluates it."""
+    # Level-order tree evaluation
+    values = []
+    for symbol in gene:
+        if symbol in TERMINALS:
+            values.append(env_vars[symbol])
+        else:
+            values.append(symbol)
+            
+    # Evaluate bottom-up
+    idx = len(gene) - 1
+    while idx >= 0:
+        sym = gene[idx]
+        if sym in FUNCTIONS:
+            child1 = values[min(idx * 2 + 1, len(values) - 1)]
+            child2 = values[min(idx * 2 + 2, len(values) - 1)]
+            if isinstance(child1, str): child1 = 1.0
+            if isinstance(child2, str): child2 = 1.0
+            values[idx] = safe_eval(sym, child1, child2)
+        idx -= 1
+    return values[0]
+
+def express_chromosome(chromosome, zone):
+    """Combines 3 genes via addition linking function to get renewable share [0.5, 0.98]."""
+    env_vars = {
+        'S': SOLAR_GEN / 1000.0,
+        'W': WIND_GEN / 1000.0,
+        'D': zone['demand'] / 1000.0,
+        'P': zone['priority'] / 5.0
+    }
+    raw_sum = sum(express_gene(gene, env_vars) for gene in chromosome)
+    # Sigmoid activation to map functional output to valid percentage (50% to 98%)
+    sigmoid = 1 / (1 + math.exp(-max(min(raw_sum, 15), -15)))
+    return 0.50 + 0.48 * sigmoid
+
+# ==========================================
+# 5. EVALUATE FITNESS (Minimize Daily Cost)
+# ==========================================
+def evaluate_fitness(chromosome):
+    total_cost = 0.0
+    total_renewable_used = 0.0
+    available_renewable = SOLAR_GEN + WIND_GEN
+    
+    for zone in zones:
+        ren_ratio = express_chromosome(chromosome, zone)
+        ren_power = zone['demand'] * ren_ratio
+        grid_power = zone['demand'] * (1.0 - ren_ratio)
+        total_renewable_used += ren_power
+        
+        # 24-hour operational cost calculation
+        zone_cost = (ren_power * RENEWABLE_COST + grid_power * GRID_COST) * 12
+        
+        # Priority penalty: High priority zones (like Hospital) need high reliability
+        if zone['priority'] >= 4 and ren_ratio < 0.85:
+            zone_cost += PENALTY_WEIGHT * (0.85 - ren_ratio) * zone['priority']
+            
+        total_cost += zone_cost
+        
+    # Capacity constraint penalty if renewable allocation exceeds supply
+    if total_renewable_used > available_renewable:
+        total_cost += (total_renewable_used - available_renewable) * 2.5
+        
+    return total_cost
+
+# ==========================================
+# 6, 7 & 8. SELECTION, CROSSOVER & MUTATION
+# ==========================================
+def tournament_selection(pop, fitnesses, k=3):
+    selected = random.sample(list(zip(pop, fitnesses)), k)
+    selected.sort(key=lambda x: x[1]) # Lower cost = better fitness
+    return [gene[:] for gene in selected[0][0]]
+
+def crossover(parent1, parent2):
+    if random.random() > CROSSOVER_RATE:
+        return [g[:] for g in parent1], [g[:] for g in parent2]
+    
+    child1, child2 = [], []
+    for g1, g2 in zip(parent1, parent2):
+        pt = random.randint(1, GENE_LENGTH - 1)
+        child1.append(g1[:pt] + g2[pt:])
+        child2.append(g2[:pt] + g1[pt:])
+    return child1, child2
+
+def mutate(chromosome):
+    for g_idx in range(NUM_GENES):
+        for s_idx in range(GENE_LENGTH):
+            if random.random() < MUTATION_RATE:
+                if s_idx < HEAD_LENGTH:
+                    chromosome[g_idx][s_idx] = random.choice(FUNCTIONS + TERMINALS)
+                else:
+                    chromosome[g_idx][s_idx] = random.choice(TERMINALS)
+    return chromosome
+
+# ==========================================
+# 9. ITERATE (EVOLUTIONARY LOOP)
+# ==========================================
+best_chromosome = None
+best_fitness = float('inf')
+
+print("--- Running Gene Expression Algorithm (GEA) ---")
+for gen in range(1, MAX_GENERATIONS + 1):
+    fitnesses = [evaluate_fitness(ind) for ind in population]
+    
+    # Track best solution
+    min_fit = min(fitnesses)
+    if min_fit < best_fitness:
+        best_fitness = min_fit
+        best_chromosome = [g[:] for g in population[fitnesses.index(min_fit)]]
+        
+    if gen in [50, 100, 150, 200]:
+        print(f"Generation: {gen:<4} | Best Fitness (Daily Cost Score): ${best_fitness:,.2f}")
+        
+    # Elitism: Keep best individual
+    new_population = [[g[:] for g in best_chromosome]]
+    
+    while len(new_population) < POP_SIZE:
+        p1 = tournament_selection(population, fitnesses)
+        p2 = tournament_selection(population, fitnesses)
+        c1, c2 = crossover(p1, p2)
+        new_population.append(mutate(c1))
+        if len(new_population) < POP_SIZE:
+            new_population.append(mutate(c2))
+            
+    population = new_population
+
+# ==========================================
+# 10. OUTPUT THE BEST SOLUTION
+# ==========================================
+print("\n=== Optimal Microgrid Power Allocation (GEA Output) ===")
+for zone in zones:
+    ren_pct = express_chromosome(best_chromosome, zone) * 100
+    grid_pct = 100.0 - ren_pct
+    print(f"{zone['name']:<30}: {ren_pct:.2f}% Renewable / {grid_pct:.2f}% Grid Backup")
+
+print(f"\nFinal Minimized Daily Operational Cost: ${best_fitness:,.2f}")
+print(f"Evolved Best Gene 1 (Karva Expression): {' '.join(best_chromosome[0][:7])}")
+
+
+
+
+OUTPUT:
+--- Running Gene Expression Algorithm (GEA) ---
+Generation: 50   | Best Fitness (Daily Cost Score): $2,943.99
+Generation: 100  | Best Fitness (Daily Cost Score): $2,943.99
+Generation: 150  | Best Fitness (Daily Cost Score): $2,940.35
+Generation: 200  | Best Fitness (Daily Cost Score): $2,940.06
+
+=== Optimal Microgrid Power Allocation (GEA Output) ===
+Zone A (Hospital Complex)     : 97.04% Renewable / 2.96% Grid Backup
+Zone B (Industrial Park)      : 97.99% Renewable / 2.01% Grid Backup
+Zone C (Residential North)    : 50.00% Renewable / 50.00% Grid Backup
+Zone D (Commercial Hub)       : 50.00% Renewable / 50.00% Grid Backup
+Zone E (EV Charging Station)  : 50.14% Renewable / 49.86% Grid Backup
+
+Final Minimized Daily Operational Cost: $2,940.06
+Evolved Best Gene 1 (Karva Expression): / / * P - P sin
